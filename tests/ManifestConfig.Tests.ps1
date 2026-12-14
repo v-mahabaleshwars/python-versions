@@ -61,4 +61,31 @@ Describe "Python manifest config" {
             $asset.arch | Should -Be $ExpectedResult.arch
         }
     }
+
+    Context "Windows x64 debug" {
+        It "Adds the debug archive without replacing the release entry" -TestCases @(@{ Configuration = $Configuration }) {
+            $arches = @("x64", "x64-debug")
+            $assets = foreach ($arch in $arches) {
+                $name = "python-3.14.11-win32-$arch.zip"
+                @{ name = $name; browser_download_url = "https://example.com/$name" }
+            }
+            $release = @{ name = "3.14.11"; html_url = "https://example.com/3.14.11"; assets = $assets }
+            $files = (Build-VersionsManifest -Releases @($release) -Configuration $Configuration).files
+            $files.Count | Should -Be 2
+            foreach ($arch in $arches) {
+                $file = $files | Where-Object arch -eq $arch
+                $file.platform | Should -Be "win32"
+                $file.download_url | Should -Be "https://example.com/python-3.14.11-win32-$arch.zip"
+            }
+        }
+
+        It "Rejects <ReleaseName> instead of classifying it as a release asset" -TestCases (@(
+            "python-3.14.10-win32-x64-debug.zip",
+            "python-3.14.11-win32-arm64-debug.zip",
+            "python-3.14.11-linux-24.04-x64-debug.tar.gz",
+            "python-3.14.11-win32-x64-freethreaded-debug.zip"
+        ) | ForEach-Object { @{ ReleaseName = $_; Configuration = $Configuration } }) {
+            { New-AssetItem -ReleaseAsset @{ name = $ReleaseName } -Configuration $Configuration } | Should -Throw "*to regex*"
+        }
+    }
 }

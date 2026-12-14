@@ -57,7 +57,15 @@ function Get-PythonBuilder {
         [string] $Platform
     )
 
-    if ($Platform -match 'win32') {
+    if ($Architecture -match '(^|-)debug($|-)') {
+        if ($Architecture -ne 'x64-debug' -or $Platform -ne 'win32' -or $Version.ToString() -ne '3.14.11') {
+            throw "The only supported debug package is Windows x64 CPython 3.14.11 (x64-debug)."
+        }
+        if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+            throw "Build x64-debug on a disposable Windows x64 runner."
+        }
+        $builder = [WinPythonDebugBuilder]::New($Version)
+    } elseif ($Platform -match 'win32') {
         $builder = [WinPythonBuilder]::New($Version, $Architecture, $Platform)
     } elseif ($Platform -match 'rhel') {
         $builder = [RhelPythonBuilder]::New($Version, $Architecture, $Platform)

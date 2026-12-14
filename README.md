@@ -18,6 +18,16 @@ More versions are available to install on-the-fly through the [`setup-python`](h
 - For **Python < 3.16**, the official Python executables are simply downloaded from [python.org](https://www.python.org/ftp/python/) and archived along with the installation script for further distribution and installation.
 - For **Python >= 3.16**, which no longer ships legacy installers ([PEP 773](https://peps.python.org/pep-0773/)), the `pythontest` package listed in the python.org `windows-<version>.json` release manifest is downloaded, verified against its SHA-256, and archived as a ZIP that the installation script extracts into the tool cache.
 
+### Windows x64 debug package
+
+The [package workflow](./.github/workflows/build-python-packages.yml) builds release and debug archives with `WINDOWS_DEBUG_BUILD: true`, `VERSION: 3.14.11`, `THREADING_BUILD_MODES: default`, `PLATFORMS: windows-2022_x64`, and `PUBLISH_RELEASES: false`.
+
+The debug installer exposes debug `python.exe` under `Python/3.14.11/x64-debug` without changing the release installation or registering Python. The runner must supply the [x64 MSVC and Windows SDK debug runtimes](https://learn.microsoft.com/en-us/cpp/windows/preparing-a-test-machine-to-run-a-debug-executable); those DLLs are not redistributable.
+
+To publish, add `python-3.14.11-win32-x64-debug.zip` to the **existing** 3.14.11 release, update `hashes.sha256`, and regenerate the manifest. A separate release would replace the existing manifest entries for that version.
+
+The Windows package jobs test both installation orders, `PATH` and `python-path`, and MSVC Debug extension import. They use `architecture: x64` and `x64-debug` because `actions/setup-python@v7` does not expose `windows-debug-build`. With a companion action ref, repeat on disposable runners using `architecture: x64` and `windows-debug-build: false` (release) or `true` (debug). With only release cached, `true` and the [release-only mirror](https://raw.githubusercontent.com/actions/python-versions/b401df7cfbd49060da74de22743ebf4b1d61c000) must fail rather than select release. Removing `python/libs/python314_d.lib` from the extracted archive must make `setup.ps1` fail on an empty cache without writing `x64-debug.complete`.
+
 ## Support policy
 We aim to make new versions of Python available as soon as they are released. Both stable and prerelease versions are considered for building and releasing. Please open an issue in [actions/setup-python](https://github.com/actions/setup-python) if a version you're looking for isn't available.
 

@@ -12,6 +12,10 @@ on:
         required: true
         type: boolean
         default: false
+      WINDOWS_DEBUG_BUILD:
+        description: 'Also build the Windows x64 debug archive (CPython 3.14.11 only; artifact only)'
+        type: boolean
+        default: false
       THREADING_BUILD_MODES:
         description: 'CPython threading build modes'
         required: true
@@ -43,9 +47,19 @@ jobs:
     steps:
       - name: Generate execution matrix
         id: generate-matrix
+        env:
+          BUILD_WINDOWS_DEBUG: ${{ inputs.WINDOWS_DEBUG_BUILD }}
+          PUBLISH_RELEASES: ${{ inputs.PUBLISH_RELEASES }}
         run: |
           [String[]]$configurations = "${{ inputs.platforms || 'ubuntu-22.04,ubuntu-22.04_arm64,ubuntu-24.04,ubuntu-24.04_arm64,ubuntu-26.04,ubuntu-26.04_arm64,rhel-9,rhel-10,macos-15-intel,macos-15_arm64,windows-2022_x64,windows-2022_x86,windows-11_arm64' }}".Split(",").Trim()
           [String[]]$buildModes = "${{ inputs.threading_build_modes || 'default' }}".Split(",").Trim()
+          $buildDebug = $env:BUILD_WINDOWS_DEBUG -eq 'true'
+          if ($buildDebug -and ($env:VERSION -ne '3.14.11' -or 'default' -notin $buildModes)) {
+            throw 'WINDOWS_DEBUG_BUILD requires CPython 3.14.11 and the default threading mode.'
+          }
+          if ($buildDebug -and $env:PUBLISH_RELEASES -eq 'true') {
+            throw 'Build debug as an artifact; do not replace the existing release for CPython 3.14.11.'
+          }
           $matrix = @()
           
           foreach ($configuration in $configurations) {
@@ -73,6 +87,16 @@ jobs:
                 'arch' = $arch
               }
             }
+          }
+          if ($buildDebug) {
+            $release = $matrix | Where-Object {
+              $_.platform -eq 'win32' -and $_.arch -eq 'x64' -and $_.os -eq 'windows-2022'
+            } | Select-Object -First 1
+            if (-not $release) {
+              throw 'WINDOWS_DEBUG_BUILD requires the windows-2022_x64 platform.'
+            }
+            $release['peer_arch'] = 'x64-debug'
+            $matrix += @{ platform = $release.platform; os = $release.os; arch = 'x64-debug'; peer_arch = 'x64' }
           }
           echo "matrix=$($matrix | ConvertTo-Json -Compress -AsArray)" >> $env:GITHUB_OUTPUT
           
@@ -170,7 +194,23 @@ jobs:
             }
         working-directory: ${{ runner.temp }}/${{ env.ARTIFACT_NAME }}
 
+      - name: Download companion Windows artifact
+        if: matrix.peer_arch
+        uses: actions/download-artifact@v8
+        with:
+          name: python-${{ env.VERSION }}-win32-${{ matrix.peer_arch }}
+          path: ${{ runner.temp }}/windows-companion
+
+      - name: Install companion Windows artifact (${{ matrix.peer_arch }})
+        if: matrix.peer_arch
+        working-directory: ${{ runner.temp }}/windows-companion
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          7z.exe x "python-$env:VERSION-win32-${{ matrix.peer_arch }}.zip" -y | Out-Null
+          powershell -File ./setup.ps1
+
       - name: Setup Python ${{ env.VERSION }}
+        id: setup_python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ env.VERSION }}
@@ -191,6 +231,9 @@ jobs:
           if ('${{ matrix.platform }}' -eq 'darwin') { otool -L $pythonLocation } else { ldd $pythonLocation }
 
       - name: Run tests
+        env:
+          WINDOWS_PEER_ARCH: ${{ matrix.peer_arch }}
+          SELECTED_PYTHON: ${{ steps.setup_python.outputs.python-path }}
         run: |
             Install-Module Pester -Force -Scope CurrentUser -SkipPublisherCheck
             Import-Module Pester
@@ -198,6 +241,8 @@ jobs:
                 Version="${{ env.VERSION }}";
                 Platform="${{ matrix.platform }}";
                 Architecture="${{ matrix.arch }}";
+                WindowsPeerArch=$env:WINDOWS_PEER_ARCH;
+                PythonPath=$env:SELECTED_PYTHON;
             }
             $Result = Invoke-Pester -Container $pesterContainer -PassThru
             if ($Result.FailedCount -gt 0) {

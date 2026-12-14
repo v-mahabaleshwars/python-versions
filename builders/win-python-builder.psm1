@@ -232,3 +232,72 @@ class WinPythonBuilder : PythonBuilder {
         $this.ArchiveArtifact()
     }
 }
+
+class WinPythonDebugBuilder : WinPythonBuilder {
+    WinPythonDebugBuilder([semver] $version) : Base($version, "x64", "win32") {
+        $this.InstallationTemplateName = "win-debug-setup-template.ps1"
+        $this.OutputArtifactName = "python-$version-win32-x64-debug.zip"
+    }
+
+    [void] Build() {
+        $ErrorActionPreference = "Stop"
+        $scratch = Join-Path $this.TempFolderLocation "python-debug-$([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $scratch | Out-Null
+        try {
+            $releaseLayout = Join-Path $scratch "release"
+            $manifest = $this.GetManifest()
+            $packageId = $this.GetManifestPackageId("pythoncore", $false)
+            $releaseZip = $this.DownloadPackage($manifest, $packageId)
+            Expand-Archive -LiteralPath $releaseZip -DestinationPath $releaseLayout
+            Remove-Item -LiteralPath $releaseZip
+
+            $payload = Join-Path $this.WorkFolderLocation "python"
+            $dlls = Join-Path $payload "DLLs"
+            New-Item -ItemType Directory -Path $dlls -Force | Out-Null
+            foreach ($name in @("Lib", "include", "tcl", "LICENSE.txt")) {
+                Copy-Item -LiteralPath (Join-Path $releaseLayout $name) -Destination $payload -Recurse
+            }
+            Get-ChildItem -LiteralPath (Join-Path $releaseLayout "DLLs") -Filter "*.dll" -File |
+                Copy-Item -Destination $dlls
+            # Bootstrap pip in its final location so its launchers target the debug interpreter.
+            $sitePackages = Join-Path $payload "Lib/site-packages"
+            if (Test-Path -LiteralPath $sitePackages) {
+                Remove-Item -LiteralPath $sitePackages -Recurse -Force
+            }
+
+            # Create an administrative image without installing or registering Python.
+            $msiArch = $this.GetArchitectureExtension().TrimStart('-')
+            $msiBase = "$($this.GetBaseUri())/$($this.GetBaseVersion())/$msiArch"
+            foreach ($component in @("core_d", "exe_d", "dev_d", "lib_d", "tcltk_d")) {
+                $msi = Download-File -Uri "$msiBase/$component.msi" -OutputFolder $scratch
+                $arguments = "/a `"$msi`" /quiet /norestart TARGETDIR=`"$payload`""
+                $process = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru
+                if ($process.ExitCode -ne 0) {
+                    throw "Failed to extract $component.msi (exit code $($process.ExitCode))."
+                }
+            }
+
+            Get-ChildItem -LiteralPath $payload -Recurse -File |
+                Where-Object { $_.Extension -in ".msi", ".pdb" } | Remove-Item -Force
+
+            foreach ($name in @("python", "pythonw")) {
+                Copy-Item -LiteralPath (Join-Path $payload "${name}_d.exe") -Destination (Join-Path $payload "$name.exe")
+            }
+            Copy-Item -LiteralPath (Join-Path $payload "python.exe") -Destination (Join-Path $payload "python3.exe")
+
+            # venv picks the launcher suffix based on the name of the base executable.
+            $launcherPath = Join-Path $payload "Lib/venv/scripts/nt"
+            foreach ($name in @("venvlauncher", "venvwlauncher")) {
+                Copy-Item -LiteralPath (Join-Path $launcherPath "${name}_d.exe") -Destination (Join-Path $launcherPath "$name.exe") -Force
+            }
+
+            $this.CreateInstallationScript()
+            $this.ArchiveArtifact()
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to archive $($this.OutputArtifactName) (exit code $LASTEXITCODE)."
+            }
+        } finally {
+            Remove-Item -LiteralPath $scratch -Recurse -Force
+        }
+    }
+}

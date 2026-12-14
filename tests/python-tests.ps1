@@ -4,7 +4,9 @@ param (
     [string] [Parameter (Mandatory = $true)] [ValidateNotNullOrEmpty()]
     $Platform,
     [string] [Parameter (Mandatory = $true)] [ValidateNotNullOrEmpty()]
-    $Architecture
+    $Architecture,
+    [string] $WindowsPeerArch,
+    [string] $PythonPath
 )
 
 $HardwareArchitecture = $Architecture -replace "-freethreaded", ""
@@ -67,6 +69,58 @@ Describe "Tests" {
     }
 
     if ($Platform -eq "win32") {
+        if ($WindowsPeerArch) {
+            It "Both Windows variants coexist and setup-python selects $Architecture" {
+                $cache = if ($env:AGENT_TOOLSDIRECTORY) { $env:AGENT_TOOLSDIRECTORY } else { $env:RUNNER_TOOL_CACHE }
+                $versionPath = Join-Path $cache "Python/$Version"
+                $expected = Join-Path $versionPath "$Architecture/python.exe"
+                $PythonPath | Should -Be $expected
+                (Get-Command python).Path | Should -Be $expected
+
+                foreach ($arch in @($Architecture, $WindowsPeerArch)) {
+                    Join-Path $versionPath "$arch.complete" | Should -Exist
+                    $exe = Join-Path $versionPath "$arch/python.exe"
+                    $debug = [int]($arch -eq "x64-debug")
+                    & $exe -I -c "import sys; sys.exit(sys.version.split()[0] != sys.argv[1] or hasattr(sys, 'gettotalrefcount') != bool(int(sys.argv[2])))" "$Version" $debug
+                    $LASTEXITCODE | Should -Be 0 -Because "$arch must run the matching CPython build"
+                }
+            }
+        }
+
+        if ($Architecture -eq "x64-debug") {
+            It "Builds and imports an MSVC Debug extension" {
+                $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
+                $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+                $LASTEXITCODE | Should -Be 0
+                $vs | Should -Not -BeNullOrEmpty
+                & (Join-Path $vs "Common7/Tools/Launch-VsDevShell.ps1") -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+
+                Push-Location $TestDrive
+                try {
+                    @'
+#include <Python.h>
+#ifndef Py_DEBUG
+#error Expected the CPython debug ABI
+#endif
+static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, "debug_extension", NULL, -1, NULL};
+PyMODINIT_FUNC PyInit_debug_extension(void) { return PyModule_Create(&module); }
+'@ | Set-Content debug_extension.c
+                    $root = Split-Path -Parent $PythonPath
+                    $abi = "$($Version.Major)$($Version.Minor)"
+                    $library = Join-Path $root "libs/python${abi}_d.lib"
+                    cl.exe /nologo /LD /MDd /Od /Zi "/I$root/include" debug_extension.c /link /DEBUG "/LIBPATH:$root/libs" $library /OUT:debug_extension_d.pyd
+                    $LASTEXITCODE | Should -Be 0
+                    $dependencies = dumpbin.exe /dependents debug_extension_d.pyd
+                    $LASTEXITCODE | Should -Be 0
+                    ($dependencies -match "^\s*python${abi}_d\.dll\s*$") | Should -Not -BeNullOrEmpty
+                    & $PythonPath -I -c "import sys; sys.path.insert(0, sys.argv[1]); import debug_extension" $TestDrive
+                    $LASTEXITCODE | Should -Be 0
+                } finally {
+                    Pop-Location
+                }
+            }
+        }
+
         if ([semver]$Version -ge [semver]"3.16.0-alpha.1") {
             # 3.16.0a1 has no free-threaded "PythonTest" package, so free-threaded builds fall back to "PythonCore" without Lib/test
             $SkipTestSuite = ($Architecture -match "-freethreaded") -and ([semver]$Version -eq [semver]"3.16.0-alpha.1")
@@ -82,8 +136,8 @@ Describe "Tests" {
             $pipLocation.startsWith($expectedPath) | Should -BeTrue
         }
 
-        # TODO: Python 3.16+ is extracted from a package, so it is not registered for the legacy py.exe launcher
-        $SkipPyLauncher = [semver]$Version -ge [semver]"3.16.0-alpha.1"
+        # Extracted 3.16+ and debug packages do not register with the legacy py.exe launcher.
+        $SkipPyLauncher = $Architecture -eq "x64-debug" -or [semver]$Version -ge [semver]"3.16.0-alpha.1"
         It "py.exe finds Python" -Skip:$SkipPyLauncher {
             $suffix = if ($Architecture -match "-freethreaded") { "t" } else { "" }
             $major, $minor = "$Version".Split(".")[0..1]
