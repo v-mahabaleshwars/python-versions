@@ -254,7 +254,7 @@ class WinPythonDebugBuilder : WinPythonBuilder {
             $payload = Join-Path $this.WorkFolderLocation "python"
             $dlls = Join-Path $payload "DLLs"
             New-Item -ItemType Directory -Path $dlls -Force | Out-Null
-            foreach ($name in @("Lib", "include", "tcl", "LICENSE.txt")) {
+            foreach ($name in @("Lib", "include", "LICENSE.txt")) {
                 Copy-Item -LiteralPath (Join-Path $releaseLayout $name) -Destination $payload -Recurse
             }
             Get-ChildItem -LiteralPath (Join-Path $releaseLayout "DLLs") -Filter "*.dll" -File |
@@ -268,9 +268,13 @@ class WinPythonDebugBuilder : WinPythonBuilder {
             # Create an administrative image without installing or registering Python.
             $msiArch = $this.GetArchitectureExtension().TrimStart('-')
             $msiBase = "$($this.GetBaseUri())/$($this.GetBaseVersion())/$msiArch"
-            foreach ($component in @("core_d", "exe_d", "dev_d", "lib_d", "tcltk_d")) {
+            foreach ($component in @("core_d", "exe_d", "dev_d", "lib_d", "tcltk", "tcltk_d")) {
                 $msi = Download-File -Uri "$msiBase/$component.msi" -OutputFolder $scratch
                 $arguments = "/a `"$msi`" /quiet /norestart TARGETDIR=`"$payload`""
+                if ($component -eq "tcltk") {
+                    # The Tcl/Tk MSI's launch condition requires interpreter paths.
+                    $arguments += " PYTHON_EXE=`"$payload\python_d.exe`" PYTHONW_EXE=`"$payload\pythonw_d.exe`""
+                }
                 $process = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru
                 if ($process.ExitCode -ne 0) {
                     throw "Failed to extract $component.msi (exit code $($process.ExitCode))."
@@ -278,7 +282,9 @@ class WinPythonDebugBuilder : WinPythonBuilder {
             }
 
             Get-ChildItem -LiteralPath $payload -Recurse -File |
-                Where-Object { $_.Extension -in ".msi", ".pdb" } | Remove-Item -Force
+                Where-Object {
+                    $_.Extension -in ".msi", ".pdb" -or $_.Name -in "_tkinter.pyd", "_tkinter.lib"
+                } | Remove-Item -Force
 
             foreach ($name in @("python", "pythonw")) {
                 Copy-Item -LiteralPath (Join-Path $payload "${name}_d.exe") -Destination (Join-Path $payload "$name.exe")

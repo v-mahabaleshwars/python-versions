@@ -88,6 +88,11 @@ Describe "Tests" {
         }
 
         if ($Architecture -eq "x64-debug") {
+            It "Loads Tcl from the debug package" {
+                python -I -c "import sys, tkinter, _tkinter; from pathlib import Path; assert Path(_tkinter.__file__).name == '_tkinter_d.pyd'; assert Path(tkinter.Tcl().eval('info library')).resolve().is_relative_to(Path(sys.base_prefix, 'tcl').resolve())"
+                $LASTEXITCODE | Should -Be 0
+            }
+
             It "Builds and imports an MSVC Debug extension" {
                 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
                 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
