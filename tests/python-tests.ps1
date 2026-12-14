@@ -89,8 +89,26 @@ Describe "Tests" {
 
         if ($Architecture -eq "x64-debug") {
             It "Loads Tcl from the debug package" {
-                python -I -c "import sys, tkinter, _tkinter; from pathlib import Path; assert Path(_tkinter.__file__).name == '_tkinter_d.pyd'; assert Path(tkinter.Tcl().eval('info library')).resolve().is_relative_to(Path(sys.base_prefix, 'tcl').resolve())"
-                $LASTEXITCODE | Should -Be 0
+                $checkTcl = @'
+import sys, tkinter, _tkinter
+from pathlib import Path
+
+root = Path(sys.base_prefix).resolve()
+module = Path(_tkinter.__file__).resolve()
+assert module == root / 'DLLs' / '_tkinter_d.pyd', f'Unexpected Tkinter module: {module}'
+
+tcl = tkinter.Tcl()
+library = tcl.eval('info library')
+if library.startswith(tcl.call('zipfs', 'root')):
+    archive, *_ = tcl.splitlist(tcl.call('zipfs', 'info', f'{library}/init.tcl'))
+    assert Path(archive).resolve() == root / 'DLLs' / 'tcl90.dll', f'Tcl loaded {library} from {archive}'
+else:
+    assert Path(library).resolve().is_relative_to(root / 'tcl'), f'Tcl loaded scripts from {library}'
+'@
+                $tclOutput = python -I -c $checkTcl 2>&1 | Out-String
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Debug Tcl validation failed:`n$tclOutput"
+                }
             }
 
             It "Builds and imports an MSVC Debug extension" {
@@ -113,8 +131,10 @@ PyMODINIT_FUNC PyInit_debug_extension(void) { return PyModule_Create(&module); }
                     $root = Split-Path -Parent $PythonPath
                     $abi = "$($Version.Major)$($Version.Minor)"
                     $library = Join-Path $root "libs/python${abi}_d.lib"
-                    cl.exe /nologo /LD /MDd /Od /Zi "/I$root/include" debug_extension.c /link /DEBUG "/LIBPATH:$root/libs" $library /OUT:debug_extension_d.pyd
-                    $LASTEXITCODE | Should -Be 0
+                    $compilerOutput = cl.exe /nologo /LD /MDd /Od /Zi "/I$root/include" debug_extension.c /link /DEBUG "/LIBPATH:$root/libs" $library /OUT:debug_extension_d.pyd 2>&1 | Out-String
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "cl.exe failed with exit code ${LASTEXITCODE}:`n$compilerOutput"
+                    }
                     $dependencies = dumpbin.exe /dependents debug_extension_d.pyd
                     $LASTEXITCODE | Should -Be 0
                     ($dependencies -match "^\s*python${abi}_d\.dll\s*$") | Should -Not -BeNullOrEmpty
