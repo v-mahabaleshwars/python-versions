@@ -129,7 +129,8 @@ static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, "debug_extension", NU
 PyMODINIT_FUNC PyInit_debug_extension(void) { return PyModule_Create(&module); }
 '@ | Set-Content debug_extension.c
                     $root = Split-Path -Parent $PythonPath
-                    $abi = "$($Version.Major)$($Version.Minor)"
+                    $pythonVersion = [semver]$Version
+                    $abi = "$($pythonVersion.Major)$($pythonVersion.Minor)"
                     $library = Join-Path $root "libs/python${abi}_d.lib"
                     $compilerOutput = cl.exe /nologo /LD /MDd /Od /Zi "/I$root/include" debug_extension.c /link /DEBUG "/LIBPATH:$root/libs" $library /OUT:debug_extension_d.pyd 2>&1 | Out-String
                     if ($LASTEXITCODE -ne 0) {
