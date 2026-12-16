@@ -87,6 +87,42 @@ Describe "Tests" {
             }
         }
 
+        if ($Version -ge "3.8.0") {
+            It "Compiles installed standard-library source to bytecode" {
+                $checkBytecode = @'
+import compileall
+import importlib.util
+import py_compile
+import sys
+from pathlib import Path
+
+stdlib = Path(sys.executable).resolve().parent / "Lib"
+for module, relative in (
+    (compileall, "compileall.py"),
+    (py_compile, "py_compile.py"),
+    (importlib, "importlib/__init__.py"),
+):
+    expected = stdlib / relative
+    assert expected.is_file() and Path(module.__file__).resolve() == expected, (
+        f"{module.__name__} was not loaded from {expected}: {module.__file__}"
+    )
+
+source = stdlib / "textwrap.py"
+assert source.is_file(), f"Standard-library source is missing: {source}"
+cache = Path(sys.argv[1]).resolve()
+sys.pycache_prefix = str(cache)
+bytecode = Path(importlib.util.cache_from_source(str(source))).resolve()
+assert cache in bytecode.parents, f"Bytecode destination is outside the test cache: {bytecode}"
+assert compileall.compile_file(str(source), force=True, quiet=1), f"Failed to compile {source}"
+assert bytecode.read_bytes().startswith(importlib.util.MAGIC_NUMBER), f"Invalid bytecode: {bytecode}"
+'@
+                $compilationOutput = $checkBytecode | python -I -B -S - $TestDrive 2>&1 | Out-String
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Standard-library bytecode validation failed:`n$compilationOutput"
+                }
+            }
+        }
+
         if ($Architecture -eq "x64-debug") {
             It "Loads Tcl from the debug package" {
                 $checkTcl = @'
