@@ -338,8 +338,10 @@ class WinPythonDebugBuilder : WinPythonBuilder {
     [void] StageReleaseLayout([string] $scratch, [string] $releaseLayout) {
         try {
             $manifest = $this.GetManifest()
-        } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
-            if ($this.UsesPackageManifest() -or $_.Exception.Response.StatusCode -ne [Net.HttpStatusCode]::NotFound) {
+        } catch [System.Net.Http.HttpRequestException] {
+            # The web cmdlet's specific exception type is not loaded when this class is parsed.
+            if ($this.UsesPackageManifest() -or -not $_.Exception.PSObject.Properties['Response'] -or
+                $_.Exception.Response.StatusCode -ne [Net.HttpStatusCode]::NotFound) {
                 throw
             }
             # Older releases have MSIs but no Windows ZIP manifest. Only reuse data and dependencies.

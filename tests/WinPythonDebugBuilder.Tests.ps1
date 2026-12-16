@@ -11,6 +11,13 @@ Describe "Windows debug package sources" {
         $env:RUNNER_TEMP = $previousTemp
     }
 
+    It "Loads both Windows builders in a fresh PowerShell process" {
+        $output = pwsh -NoProfile -NonInteractive -WorkingDirectory $PSScriptRoot -Command 'using module ../builders/win-python-builder.psm1; [WinPythonBuilder]; [WinPythonDebugBuilder]' 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to load the Windows builders:`n$output"
+        }
+    }
+
     It "Selects the native x64 MSI directory for <Version>" -TestCases @(
         @{ Version = "3.15.3"; Directory = "3.15.3/amd64" }
         @{ Version = "3.15.0-alpha.3"; Directory = "3.15.0/amd64a3" }
