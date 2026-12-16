@@ -1,5 +1,6 @@
 $ErrorActionPreference = "Stop"
 $Version = "{{__VERSION__}}"
+$NativeVersion = "{{__NATIVE_VERSION__}}"
 $Architecture = "x64-debug"
 $ToolcacheRoot = $env:AGENT_TOOLSDIRECTORY
 if ([string]::IsNullOrWhiteSpace($ToolcacheRoot)) {
@@ -15,9 +16,16 @@ $Complete = Join-Path $PythonVersionPath "$Architecture.complete"
 $Payload = Join-Path $PSScriptRoot "python"
 $AbiVersion = ($Version.Split('.') | Select-Object -First 2) -join ''
 $RequiredFiles = @(
-    "python.exe", "python${AbiVersion}_d.dll", "include/Python.h", "include/pyconfig.h",
-    "libs/python${AbiVersion}_d.lib", "Lib/encodings/__init__.py", "Lib/ensurepip/__init__.py"
+    "python.exe", "python_d.exe", "python${AbiVersion}_d.dll", "include/Python.h", "include/pyconfig.h",
+    "libs/python${AbiVersion}_d.lib", "Lib/encodings/__init__.py", "Lib/ensurepip/__init__.py",
+    "DLLs/_tkinter_d.pyd", "DLLs/_ctypes_d.pyd", "DLLs/_ssl_d.pyd", "DLLs/_sqlite3_d.pyd"
 )
+if ([version]($Version.Split('-')[0]) -ge [version]"3.16") {
+    $RequiredFiles += @(
+        "Lib/venv/scripts/nt/venvlauncher.exe", "Lib/venv/scripts/nt/venvwlauncher.exe",
+        "Lib/test/support/__init__.py", "Lib/test/libregrtest/__init__.py"
+    )
+}
 
 foreach ($file in $RequiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $Payload $file) -PathType Leaf)) {
@@ -44,16 +52,16 @@ if sys.version.split()[0] != sys.argv[1] or not hasattr(sys, "gettotalrefcount")
 if sysconfig.get_platform() != "win-amd64" or sysconfig.get_config_var("Py_GIL_DISABLED"):
     raise SystemExit("Expected Windows x64 CPython with the GIL enabled.")
 
-import _ssl, _sqlite3
+import _ctypes, _ssl, _sqlite3, _tkinter
 
 root = Path(sys.argv[2]).resolve()
 if Path(sys.base_prefix).resolve() != root or any(
-    not Path(module.__file__).resolve().is_relative_to(root)
-    for module in (sysconfig, _ssl, _sqlite3)
+    root not in Path(module.__file__).resolve().parents
+    for module in (sysconfig, _ctypes, _ssl, _sqlite3, _tkinter)
 ):
     raise SystemExit("Debug Python did not load its own standard library.")
 '@
-$ValidateInterpreter | & $Python -I -B - $Version $PythonArchPath
+$ValidateInterpreter | & $Python -I -B - $NativeVersion $PythonArchPath
 if ($LASTEXITCODE -ne 0) {
     throw "CPython $Version $Architecture validation failed (exit code $LASTEXITCODE). Ensure the x64 MSVC and Windows SDK debug runtimes are installed."
 }

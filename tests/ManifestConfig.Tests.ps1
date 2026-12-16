@@ -63,24 +63,42 @@ Describe "Python manifest config" {
     }
 
     Context "Windows x64 debug" {
-        It "Adds the debug archive without replacing the release entry" -TestCases @(@{ Configuration = $Configuration }) {
+        It "Adds the debug archive without replacing the release entry for <Version>" -TestCases @(
+            @{ Version = "3.8.10"; Stable = $true; Configuration = $Configuration }
+            @{ Version = "3.14.11"; Stable = $true; Configuration = $Configuration }
+            @{ Version = "3.15.3"; Stable = $true; Configuration = $Configuration }
+            @{ Version = "3.16.0-alpha.2"; Stable = $false; Configuration = $Configuration }
+            @{ Version = "3.16.0-alpha.3"; Stable = $false; Configuration = $Configuration }
+            @{ Version = "3.16.0-beta.1"; Stable = $false; Configuration = $Configuration }
+            @{ Version = "3.16.0-rc.1"; Stable = $false; Configuration = $Configuration }
+            @{ Version = "3.16.0"; Stable = $true; Configuration = $Configuration }
+        ) {
             $arches = @("x64", "x64-debug")
             $assets = foreach ($arch in $arches) {
-                $name = "python-3.14.11-win32-$arch.zip"
+                $name = "python-$Version-win32-$arch.zip"
                 @{ name = $name; browser_download_url = "https://example.com/$name" }
             }
-            $release = @{ name = "3.14.11"; html_url = "https://example.com/3.14.11"; assets = $assets }
-            $files = (Build-VersionsManifest -Releases @($release) -Configuration $Configuration).files
+            $release = @{ name = $Version; html_url = "https://example.com/$Version"; assets = $assets }
+            $entry = Build-VersionsManifest -Releases @($release) -Configuration $Configuration
+            $entry.version | Should -Be $Version
+            $entry.stable | Should -Be $Stable
+            $files = $entry.files
             $files.Count | Should -Be 2
             foreach ($arch in $arches) {
                 $file = $files | Where-Object arch -eq $arch
                 $file.platform | Should -Be "win32"
-                $file.download_url | Should -Be "https://example.com/python-3.14.11-win32-$arch.zip"
+                $file.download_url | Should -Be "https://example.com/python-$Version-win32-$arch.zip"
             }
         }
 
         It "Rejects <ReleaseName> instead of classifying it as a release asset" -TestCases (@(
-            "python-3.14.10-win32-x64-debug.zip",
+            "python-3.16-win32-x64-debug.zip",
+            "python-3.16.0-dev.1-win32-x64-debug.zip",
+            "python-3.16.0-win32-x64-debug.tar.gz",
+            "python-3.16.0-linux-x64-debug.zip",
+            "python-3.16.0-alpha.3-win32-x86-debug.zip",
+            "python-3.16.0-alpha.3-win32-x64-freethreaded-debug.zip",
+            "python-3.16.0-alpha.3-linux-24.04-x64-debug.tar.gz",
             "python-3.14.11-win32-arm64-debug.zip",
             "python-3.14.11-linux-24.04-x64-debug.tar.gz",
             "python-3.14.11-win32-x64-freethreaded-debug.zip"

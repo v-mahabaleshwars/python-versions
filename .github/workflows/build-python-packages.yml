@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       WINDOWS_DEBUG_BUILD:
-        description: 'Also build the Windows x64 debug archive (CPython 3.14.11 only; artifact only)'
+        description: 'Also build the Windows x64 debug archive for the requested CPython version (artifact only)'
         type: boolean
         default: false
       THREADING_BUILD_MODES:
@@ -54,11 +54,11 @@ jobs:
           [String[]]$configurations = "${{ inputs.platforms || 'ubuntu-22.04,ubuntu-22.04_arm64,ubuntu-24.04,ubuntu-24.04_arm64,ubuntu-26.04,ubuntu-26.04_arm64,rhel-9,rhel-10,macos-15-intel,macos-15_arm64,windows-2022_x64,windows-2022_x86,windows-11_arm64' }}".Split(",").Trim()
           [String[]]$buildModes = "${{ inputs.threading_build_modes || 'default' }}".Split(",").Trim()
           $buildDebug = $env:BUILD_WINDOWS_DEBUG -eq 'true'
-          if ($buildDebug -and ($env:VERSION -ne '3.14.11' -or 'default' -notin $buildModes)) {
-            throw 'WINDOWS_DEBUG_BUILD requires CPython 3.14.11 and the default threading mode.'
+          if ($buildDebug -and ($env:VERSION -cnotmatch '^3\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?\z' -or 'default' -notin $buildModes)) {
+            throw 'WINDOWS_DEBUG_BUILD requires an exact CPython 3 version (X.Y.Z or X.Y.Z-alpha.N, -beta.N, -rc.N) and the default threading mode.'
           }
           if ($buildDebug -and $env:PUBLISH_RELEASES -eq 'true') {
-            throw 'Build debug as an artifact; do not replace the existing release for CPython 3.14.11.'
+            throw 'Build debug as an artifact; do not replace the existing CPython release.'
           }
           $matrix = @()
           
@@ -67,6 +67,9 @@ jobs:
               $parts = $configuration.Split("_")
               $os = $parts[0]
               $arch = if ($parts[1]) {$parts[1]} else {"x64"}
+              if ($arch -match '(^|-)debug($|-)') {
+                throw 'Specify windows-2022_x64 and enable WINDOWS_DEBUG_BUILD instead of passing a debug architecture.'
+              }
               switch -wildcard ($os) {
                 "*ubuntu*" { $platform = $os.Replace("ubuntu","linux"); if ($arch -eq "arm64" ) { $os = "${os}-arm" } }
                 "*rhel*" { $platform = $os; $os = $os.Replace("rhel","setup-actions-rhel") }
@@ -75,7 +78,7 @@ jobs:
               }
 
               if ($buildMode -eq "freethreaded") {
-                if ([semver]"${{ inputs.VERSION }}" -lt [semver]"3.13.0") {
+                if ([semver]$env:VERSION -lt [semver]"3.13.0") {
                   continue;
                 }
                 $arch += "-freethreaded"
@@ -244,7 +247,11 @@ jobs:
                 WindowsPeerArch=$env:WINDOWS_PEER_ARCH;
                 PythonPath=$env:SELECTED_PYTHON;
             }
-            $Result = Invoke-Pester -Container $pesterContainer -PassThru
+            $containers = @($pesterContainer)
+            if ('${{ matrix.arch }}' -eq 'x64-debug') {
+              $containers += New-PesterContainer -Path './WinPythonDebugBuilder.Tests.ps1', './ManifestConfig.Tests.ps1'
+            }
+            $Result = Invoke-Pester -Container $containers -PassThru
             if ($Result.FailedCount -gt 0) {
               $host.SetShouldExit($Result.FailedCount)
               exit $Result.FailedCount

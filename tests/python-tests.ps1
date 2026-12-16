@@ -77,11 +77,12 @@ Describe "Tests" {
                 $PythonPath | Should -Be $expected
                 (Get-Command python).Path | Should -Be $expected
 
+                $nativeVersion = Convert-Version -version $Version
                 foreach ($arch in @($Architecture, $WindowsPeerArch)) {
                     Join-Path $versionPath "$arch.complete" | Should -Exist
                     $exe = Join-Path $versionPath "$arch/python.exe"
                     $debug = [int]($arch -eq "x64-debug")
-                    & $exe -I -c "import sys; sys.exit(sys.version.split()[0] != sys.argv[1] or hasattr(sys, 'gettotalrefcount') != bool(int(sys.argv[2])))" "$Version" $debug
+                    & $exe -I -c "import sys; sys.exit(sys.version.split()[0] != sys.argv[1] or hasattr(sys, 'gettotalrefcount') != bool(int(sys.argv[2])))" $nativeVersion $debug
                     $LASTEXITCODE | Should -Be 0 -Because "$arch must run the matching CPython build"
                 }
             }
@@ -124,6 +125,25 @@ assert bytecode.read_bytes().startswith(importlib.util.MAGIC_NUMBER), f"Invalid 
         }
 
         if ($Architecture -eq "x64-debug") {
+            It "Creates a virtual environment backed by the selected debug interpreter" {
+                $venv = Join-Path $TestDrive "debug-venv"
+                & $PythonPath -I -m venv --without-pip $venv
+                $LASTEXITCODE | Should -Be 0
+                $checkVenv = @'
+import _ctypes, _ssl, sqlite3, sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve().parent
+assert hasattr(sys, "gettotalrefcount"), sys.version
+assert Path(sys.base_prefix).resolve() == root, sys.base_prefix
+assert Path(sys.prefix).resolve() == Path(sys.argv[2]).resolve(), sys.prefix
+for module in (_ctypes, _ssl):
+    assert Path(module.__file__).resolve() == root / "DLLs" / f"{module.__name__}_d.pyd"
+'@
+                $checkVenv | & (Join-Path $venv "Scripts/python.exe") -I -B - $PythonPath $venv
+                $LASTEXITCODE | Should -Be 0
+            }
+
             It "Loads Tcl from the debug package" {
                 $checkTcl = @'
 import sys, tkinter, _tkinter
@@ -135,11 +155,12 @@ assert module == root / 'DLLs' / '_tkinter_d.pyd', f'Unexpected Tkinter module: 
 
 tcl = tkinter.Tcl()
 library = tcl.eval('info library')
-if library.startswith(tcl.call('zipfs', 'root')):
+if tcl.call('info', 'commands', 'zipfs') and library.startswith(tcl.call('zipfs', 'root')):
     archive, *_ = tcl.splitlist(tcl.call('zipfs', 'info', f'{library}/init.tcl'))
-    assert Path(archive).resolve() == root / 'DLLs' / 'tcl90.dll', f'Tcl loaded {library} from {archive}'
+    dll = 'tcl' + _tkinter.TCL_VERSION.replace('.', '') + '.dll'
+    assert Path(archive).resolve() == root / 'DLLs' / dll, f'Tcl loaded {library} from {archive}'
 else:
-    assert Path(library).resolve().is_relative_to(root / 'tcl'), f'Tcl loaded scripts from {library}'
+    assert root / 'tcl' in Path(library).resolve().parents, f'Tcl loaded scripts from {library}'
 '@
                 $tclOutput = python -I -c $checkTcl 2>&1 | Out-String
                 if ($LASTEXITCODE -ne 0) {

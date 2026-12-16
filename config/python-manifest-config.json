@@ -1,5 +1,5 @@
 {
-    "regex": "^python-\\d+\\.\\d+\\.\\d+-(\\w+\\.\\d+)?-?(\\w+)-(\\d+(\\.\\d+)?)?-?((?<=^python-3\\.14\\.11-win32-)x64-debug(?=\\.zip$)|(x|arm)\\d+(-freethreaded)?)\\.(?:zip|tar\\.gz)$",
+    "regex": "^python-\\d+\\.\\d+\\.\\d+-(\\w+\\.\\d+)?-?(\\w+)-(\\d+(\\.\\d+)?)?-?((?<=^python-3\\.\\d+\\.\\d+(?:-(?:alpha|beta|rc)\\.\\d+)?-win32-)x64-debug(?=\\.zip$)|(x|arm)\\d+(-freethreaded)?)\\.(?:zip|tar\\.gz)$",
     "groups": {
         "arch": 5,
         "platform": 2,

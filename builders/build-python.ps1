@@ -58,8 +58,12 @@ function Get-PythonBuilder {
     )
 
     if ($Architecture -match '(^|-)debug($|-)') {
-        if ($Architecture -ne 'x64-debug' -or $Platform -ne 'win32' -or $Version.ToString() -ne '3.14.11') {
-            throw "The only supported debug package is Windows x64 CPython 3.14.11 (x64-debug)."
+        if ($Architecture -ne 'x64-debug' -or $Platform -ne 'win32') {
+            throw "Debug packages require Windows x64 with the default threading mode (x64-debug)."
+        }
+        if ($Version.Major -ne 3 -or $Version.BuildLabel -or
+            ($Version.PreReleaseLabel -and $Version.PreReleaseLabel -cnotmatch '^(alpha|beta|rc)\.\d+$')) {
+            throw "Expected an exact CPython 3 release or alpha, beta or rc prerelease, got '$Version'."
         }
         if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
             throw "Build x64-debug on a disposable Windows x64 runner."

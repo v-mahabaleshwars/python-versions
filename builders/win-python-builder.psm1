@@ -203,6 +203,7 @@ class WinPythonBuilder : PythonBuilder {
             "{{__ARCHITECTURE__}}" = $this.Architecture;
             "{{__HARDWARE_ARCHITECTURE__}}" = $this.GetHardwareArchitecture();
             "{{__VERSION__}}" = $this.Version;
+            "{{__NATIVE_VERSION__}}" = Convert-Version -version $this.Version;
             "{{__PYTHON_EXEC_NAME__}}" = $pythonExecName
         }
 
@@ -239,17 +240,128 @@ class WinPythonDebugBuilder : WinPythonBuilder {
         $this.OutputArtifactName = "python-$version-win32-x64-debug.zip"
     }
 
+    [string] GetSourceHash([string] $nativeVersion, [string] $sourceUri) {
+        $api = "https://www.python.org/api/v2/downloads"
+        $releases = Invoke-RestMethod -Uri "$api/release/?name=Python%20$nativeVersion" -ErrorAction Stop
+        $release = @($releases | Where-Object { $_.is_published -and $_.name -ceq "Python $nativeVersion" })
+        if ($release.Count -ne 1) {
+            throw "Expected one published Python.org release for CPython $nativeVersion."
+        }
+        $releaseId = [regex]::Match([string]$release[0].resource_uri, '/release/(\d+)/$').Groups[1].Value
+        if (-not $releaseId) {
+            throw "Missing Python.org release ID for CPython $nativeVersion."
+        }
+        $files = Invoke-RestMethod -Uri "$api/release_file/?release=$releaseId" -ErrorAction Stop
+        $source = @($files | Where-Object { $_.is_source -and $_.url -ceq $sourceUri })
+        if ($source.Count -ne 1 -or $source[0].sha256_sum -notmatch '^[0-9a-f]{64}$') {
+            throw "Missing or ambiguous Python.org SHA-256 for $sourceUri."
+        }
+        return $source[0].sha256_sum
+    }
+
+    [void] StageSourceBuild([string] $scratch, [string] $payload) {
+        $nativeVersion = Convert-Version -version $this.Version
+        $sourceUri = "$($this.GetBaseUri())/$($this.GetBaseVersion())/Python-$nativeVersion.tgz"
+        $expectedHash = $this.GetSourceHash($nativeVersion, $sourceUri)
+        $archive = Download-File -Uri $sourceUri -OutputFolder $scratch
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw "SHA-256 mismatch for $sourceUri"
+        }
+        tar.exe -xzf $archive -C $scratch
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract $archive (exit code $LASTEXITCODE)."
+        }
+
+        $source = Join-Path $scratch "Python-$nativeVersion"
+        Push-Location -LiteralPath $source
+        try {
+            # BuildForRelease prevents _tkinter from embedding the build machine's Tcl path.
+            & .\PCbuild\build.bat -p x64 -d '"/p:BuildForRelease=true"' | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                throw "CPython $nativeVersion x64 Debug build failed (exit code $LASTEXITCODE)."
+            }
+        } finally {
+            Pop-Location
+        }
+
+        $build = Join-Path $source "PCbuild/amd64"
+        $libs = Join-Path $payload "libs"
+        $dlls = Join-Path $payload "DLLs"
+        New-Item -ItemType Directory -Path $libs | Out-Null
+        foreach ($name in @("python_d.exe", "pythonw_d.exe")) {
+            Copy-Item -LiteralPath (Join-Path $build $name) -Destination $payload
+        }
+        $abi = "$($this.Version.Major)$($this.Version.Minor)"
+        foreach ($name in @("python${abi}_d", "python3_d", "python3t_d")) {
+            Copy-Item -LiteralPath (Join-Path $build "$name.dll") -Destination $payload
+            Copy-Item -LiteralPath (Join-Path $build "$name.lib") -Destination $libs
+        }
+        # Only ship extension dependencies, never the build machine's debug CRT.
+        $extensions = @(
+            "*_d.pyd", "sqlite3_d.dll", "libcrypto-*.dll", "libssl-*.dll", "libffi-*.dll",
+            "tcl*.dll", "tk*.dll", "zlib*.dll", "libtommath.dll"
+        )
+        Get-ChildItem -Path (Join-Path $build "*") -File -Include $extensions | Copy-Item -Destination $dlls
+        foreach ($name in @("venvlauncher_d.exe", "venvwlauncher_d.exe")) {
+            Copy-Item -LiteralPath (Join-Path $build $name) -Destination (Join-Path $payload "Lib/venv/scripts/nt")
+        }
+    }
+
+    [string] GetMsiBaseUri() {
+        $nativeVersion = Convert-Version -version $this.Version
+        $baseVersion = $this.GetBaseVersion()
+        $msiArch = $this.GetArchitectureExtension().TrimStart('-')
+        # Python.org keeps prereleases in directories such as amd64a1 and amd64rc2.
+        return "$($this.GetBaseUri())/$baseVersion/$msiArch$($nativeVersion.Substring($baseVersion.Length))"
+    }
+
+    [void] StageInstallerComponents([string] $scratch, [string] $payload, [string[]] $components) {
+        # Create an administrative image without installing or registering Python.
+        $msiBase = $this.GetMsiBaseUri()
+        foreach ($component in $components) {
+            $msi = Download-File -Uri "$msiBase/$component.msi" -OutputFolder $scratch
+            if ((Get-AuthenticodeSignature -LiteralPath $msi).Status -ne 'Valid') {
+                throw "Invalid installer signature for $msiBase/$component.msi."
+            }
+            $arguments = "/a `"$msi`" /quiet /norestart TARGETDIR=`"$payload`""
+            if ($component -eq "tcltk") {
+                # The Tcl/Tk MSI's launch condition requires interpreter paths.
+                $arguments += " PYTHON_EXE=`"$payload\python_d.exe`" PYTHONW_EXE=`"$payload\pythonw_d.exe`""
+            }
+            $process = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+                throw "Failed to extract $component.msi (exit code $($process.ExitCode))."
+            }
+        }
+    }
+
+    [void] StageReleaseLayout([string] $scratch, [string] $releaseLayout) {
+        try {
+            $manifest = $this.GetManifest()
+        } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
+            if ($this.UsesPackageManifest() -or $_.Exception.Response.StatusCode -ne [Net.HttpStatusCode]::NotFound) {
+                throw
+            }
+            # Older releases have MSIs but no Windows ZIP manifest. Only reuse data and dependencies.
+            New-Item -ItemType Directory -Path $releaseLayout | Out-Null
+            $this.StageInstallerComponents($scratch, $releaseLayout, @("exe", "dev", "lib"))
+            return
+        }
+
+        $package = if ($this.UsesPackageManifest()) { "pythontest" } else { "pythoncore" }
+        $packageId = $this.GetManifestPackageId($package, $false)
+        $this.PackageLocation = $this.DownloadPackage($manifest, $packageId)
+        Expand-Archive -LiteralPath $this.PackageLocation -DestinationPath $releaseLayout
+        Remove-Item -LiteralPath $this.PackageLocation
+    }
+
     [void] Build() {
         $ErrorActionPreference = "Stop"
         $scratch = Join-Path $this.TempFolderLocation "python-debug-$([guid]::NewGuid())"
         New-Item -ItemType Directory -Path $scratch | Out-Null
         try {
             $releaseLayout = Join-Path $scratch "release"
-            $manifest = $this.GetManifest()
-            $packageId = $this.GetManifestPackageId("pythoncore", $false)
-            $releaseZip = $this.DownloadPackage($manifest, $packageId)
-            Expand-Archive -LiteralPath $releaseZip -DestinationPath $releaseLayout
-            Remove-Item -LiteralPath $releaseZip
+            $this.StageReleaseLayout($scratch, $releaseLayout)
 
             $payload = Join-Path $this.WorkFolderLocation "python"
             $dlls = Join-Path $payload "DLLs"
@@ -257,28 +369,22 @@ class WinPythonDebugBuilder : WinPythonBuilder {
             foreach ($name in @("Lib", "include", "LICENSE.txt")) {
                 Copy-Item -LiteralPath (Join-Path $releaseLayout $name) -Destination $payload -Recurse
             }
-            Get-ChildItem -LiteralPath (Join-Path $releaseLayout "DLLs") -Filter "*.dll" -File |
-                Copy-Item -Destination $dlls
             # Bootstrap pip in its final location so its launchers target the debug interpreter.
             $sitePackages = Join-Path $payload "Lib/site-packages"
             if (Test-Path -LiteralPath $sitePackages) {
                 Remove-Item -LiteralPath $sitePackages -Recurse -Force
             }
 
-            # Create an administrative image without installing or registering Python.
-            $msiArch = $this.GetArchitectureExtension().TrimStart('-')
-            $msiBase = "$($this.GetBaseUri())/$($this.GetBaseVersion())/$msiArch"
-            foreach ($component in @("core_d", "exe_d", "dev_d", "lib_d", "tcltk", "tcltk_d")) {
-                $msi = Download-File -Uri "$msiBase/$component.msi" -OutputFolder $scratch
-                $arguments = "/a `"$msi`" /quiet /norestart TARGETDIR=`"$payload`""
-                if ($component -eq "tcltk") {
-                    # The Tcl/Tk MSI's launch condition requires interpreter paths.
-                    $arguments += " PYTHON_EXE=`"$payload\python_d.exe`" PYTHONW_EXE=`"$payload\pythonw_d.exe`""
+            if ($this.UsesPackageManifest()) {
+                $tcl = Join-Path $releaseLayout "tcl"
+                if (Test-Path -LiteralPath $tcl -PathType Container) {
+                    Copy-Item -LiteralPath $tcl -Destination $payload -Recurse
                 }
-                $process = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru
-                if ($process.ExitCode -ne 0) {
-                    throw "Failed to extract $component.msi (exit code $($process.ExitCode))."
-                }
+                $this.StageSourceBuild($scratch, $payload)
+            } else {
+                Get-ChildItem -LiteralPath (Join-Path $releaseLayout "DLLs") -Filter "*.dll" -File |
+                    Copy-Item -Destination $dlls
+                $this.StageInstallerComponents($scratch, $payload, @("core_d", "exe_d", "dev_d", "lib_d", "tcltk", "tcltk_d"))
             }
 
             Get-ChildItem -LiteralPath $payload -Recurse -File |
@@ -293,8 +399,19 @@ class WinPythonDebugBuilder : WinPythonBuilder {
 
             # venv picks the launcher suffix based on the name of the base executable.
             $launcherPath = Join-Path $payload "Lib/venv/scripts/nt"
-            foreach ($name in @("venvlauncher", "venvwlauncher")) {
+            $launchers = if (Test-Path -LiteralPath (Join-Path $launcherPath "venvlauncher_d.exe")) {
+                @("venvlauncher", "venvwlauncher")
+            } else {
+                @("python", "pythonw")
+            }
+            foreach ($name in $launchers) {
                 Copy-Item -LiteralPath (Join-Path $launcherPath "${name}_d.exe") -Destination (Join-Path $launcherPath "$name.exe") -Force
+            }
+
+            $nativeVersion = Convert-Version -version $this.Version
+            & (Join-Path $payload "python.exe") -I -B -c "import _ctypes, _sqlite3, _ssl, _tkinter, sys; sys.exit(sys.version.split()[0] != sys.argv[1] or not hasattr(sys, 'gettotalrefcount'))" $nativeVersion
+            if ($LASTEXITCODE -ne 0) {
+                throw "Staged CPython $nativeVersion debug runtime validation failed (exit code $LASTEXITCODE)."
             }
 
             $this.CreateInstallationScript()
