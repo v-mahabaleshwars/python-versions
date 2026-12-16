@@ -9,12 +9,6 @@
         "platform": "win32",
         "arch": "x64",
         "download_url": "https://github.com/v-mahabaleshwars/python-versions/releases/download/windows-debug-3.14.11-test/python-3.14.11-win32-x64.zip"
-      },
-      {
-        "filename": "python-3.14.11-win32-x64-debug.zip",
-        "platform": "win32",
-        "arch": "x64-debug",
-        "download_url": "https://github.com/v-mahabaleshwars/python-versions/releases/download/windows-debug-3.14.11-test/python-3.14.11-win32-x64-debug.zip"
       }
     ]
   }
